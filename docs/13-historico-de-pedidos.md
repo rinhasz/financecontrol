@@ -299,6 +299,41 @@ seria pior que recusar).
 Verificado com o código de HEAD e o novo rodando lado a lado contra cópias do
 mesmo banco: **6 meses, todas as linhas e todos os totais idênticos**.
 
+**"Tem despesas recorrentes que são 10x por ano. Quero clicar com o botão
+direito em cima e cancelar somente para aquele mês"**
+Desativar no catálogo mata o item em todos os meses; corrigir a previsão para
+0,00 zera o número mas deixa a linha em aberto — cobrando em pendências, com
+selo de atrasado e disputando transação no batimento. Some do total e não some
+do caminho, que é justo o incômodo a tirar.
+
+`cancelado_no_mes` é estado próprio e não "manual igual a zero": há **5
+projeções manuais zeradas** no banco real, e reinterpretá-las como canceladas
+mudaria em silêncio meses já revisados. Zero é um valor; cancelado é uma
+intenção.
+
+Cancelar zera a projeção **com precedência sobre a correção manual** (senão o
+número corrigido antes continuaria valendo e cancelar não faria nada), tira a
+linha das cobranças e do batimento, e não apaga nada — reativar devolve ao
+cálculo automático. A linha continua visível, riscada: sumir tiraria o jeito de
+desfazer. Mês com movimento recusa (409).
+
+**"Preciso conseguir editar o valor de qualquer despesa ou receita no mês"**
+A tela decidia por `recorrencia === 'esporadica'`, errado dos dois lados.
+
+Travava o que devia ser editável: o item avulso nasce esporádico, tem lançamento
+próprio e nenhuma transação — o número é do usuário. Eram 67 lançamentos nessa
+situação (49 despesas, 18 receitas), e os que aparecem na tela são os avulsos,
+por isso o problema surgiu logo depois daquela entrega. O caso real do usuário
+era a "Reforma Elétrica Casa D. Márcia" de dez/2026.
+
+E deixava clicável o que não tinha efeito: linha casada mostra `valor_real` e o
+total vem de `transacao.valor`, então gravar no lançamento não mudava nem a
+linha nem o total — medido, as **218** linhas casadas do banco têm `valor_real`
+preenchido, logo o clique era no-op em 100% dos casos.
+
+A regra virou uma só (`valorEditavel`): edita quem **não tem transação**. Onde
+não dá, a linha diz por quê na dica, em vez de aceitar um clique inócuo.
+
 ---
 
 ## Busca em emails

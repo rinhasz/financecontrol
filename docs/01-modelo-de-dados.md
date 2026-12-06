@@ -76,6 +76,7 @@ Substitui a cópia de aba. Chave única por mês + despesa.
 | linha_digitavel | TEXT (nullable) | Código de pagamento achado por email — boleto **ou** Pix (ver doc 08) |
 | tipo_codigo | TEXT (nullable) | `boleto` \| `pix` — qual código está em `linha_digitavel`; define o rótulo do botão em Mês Atual |
 | fixado_no_mes | INTEGER (0/1) | Previsão **digitada pelo usuário para este mês**, não calculada. Faz o lançamento de item esporádico aparecer na tela mesmo sem transação (doc 14) |
+| cancelado_no_mes | INTEGER (0/1) | "Este item **não acontece neste mês**" — o recorrente que vem 10x por ano. Zera a previsão (com precedência sobre a correção manual), tira a linha das cobranças e do batimento, sem desativar o item nos outros meses (doc 14) |
 
 **UNIQUE(mes_ref, despesa_id)** — é o que permite `INSERT OR IGNORE` para
 "garantir que o lançamento do mês existe" sem duplicar. É também o que faz de
@@ -178,6 +179,7 @@ mês** (`fixado_no_mes = 1`, doc 14).
 | valor_real | REAL (nullable) | |
 | data_recebimento | TEXT (nullable) | |
 | fixado_no_mes | INTEGER (0/1) | Igual ao de `lancamento` |
+| cancelado_no_mes | INTEGER (0/1) | Igual ao de `lancamento` |
 
 **UNIQUE(mes_ref, receita_id)**
 

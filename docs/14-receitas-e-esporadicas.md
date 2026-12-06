@@ -861,6 +861,88 @@ nativo continua valendo** — ali o botão direito serve para copiar e colar, e
 tomá-lo seria trocar uma função esperada por outra que não se espera naquele
 lugar. Fecha com Esc, clique fora ou rolagem.
 
+Em cima de uma linha, o menu age **sobre ela** (cancelar/reativar o mês, abaixo)
+e só depois oferece criar.
+
+---
+
+## Cancelar um item só naquele mês
+
+Pedido do usuário: *"tem algumas despesas recorrentes que são 10x por ano, e
+agora acabam. Quero clicar com o botão direito em cima e cancelar somente para
+aquele mês"*.
+
+Os dois caminhos que existiam não serviam:
+
+| Caminho | Por que não serve |
+|---|---|
+| desativar no catálogo | mata o item em **todos** os meses, inclusive nos passados em que ele aconteceu |
+| corrigir a previsão para 0,00 | zera o número, mas a linha continua em aberto: entra em "pendências", ganha selo de atrasado e segue disputando transação no batimento |
+
+O segundo é o mais enganoso: some do total e **não** some do caminho — que é
+justamente o incômodo que se quer tirar.
+
+`cancelado_no_mes` é estado próprio, e não "projeção manual igual a zero",
+porque já existem **5 projeções manuais zeradas** no banco real: reinterpretá-las
+como canceladas mudaria em silêncio o que o usuário vê em meses já revisados.
+Zero é um valor; cancelado é uma intenção.
+
+### O que cancelar faz
+
+- **projeção vai a zero**, com precedência sobre a correção manual — cancelar é
+  a decisão mais recente e mais forte; se o número corrigido antes ainda
+  valesse, cancelar não teria efeito nenhum no total;
+- **sai das cobranças**: não conta como pendência e não ganha selo de vencimento
+  (`urgencia()` devolve `null`);
+- **sai do batimento**: casar uma transação automaticamente com algo que o
+  usuário disse que não acontece seria contradizê-lo em silêncio. Se o débito
+  aparecer mesmo assim, fica na seção 3 para ser associado à mão — aí é decisão
+  consciente, que é o que o caso merece;
+- **não apaga nada**: o lançamento fica, a série histórica que alimenta a
+  projeção fica intacta, e reativar devolve a linha ao cálculo automático.
+
+A linha **continua visível**, riscada e com o selo `CANCELADA NO MÊS`. Sumir
+seria pior: o usuário não teria como desfazer nem lembrar da decisão.
+
+Mês que já tem movimento registrado não é cancelável (HTTP 409): o que
+aconteceu, aconteceu. E cancelar um mês nunca aberto também funciona — a
+decisão fica gravada para quando o mês abrir, em vez de depender de o usuário
+ter visitado a tela antes.
+
+---
+
+## Clicar no valor edita — a regra é ter transação, não a recorrência
+
+Pedido do usuário: *"preciso conseguir editar o valor de qualquer despesa no
+mês. Ao clicar no valor, ele precisa ser editável"*.
+
+A tela decidia isso por `recorrencia === 'esporadica'`, e estava errado dos dois
+lados:
+
+**Travava o que devia ser editável.** O item avulso nasce esporádico, tem
+lançamento próprio e **nenhuma transação** — o número é do usuário, e era
+exatamente o que não dava para corrigir. No banco real eram 67 lançamentos
+nessa situação (49 despesas, 18 receitas); os que aparecem na tela são os
+avulsos, e foi por isso que o problema surgiu logo depois daquela entrega.
+
+**Deixava clicável o que não tinha efeito.** Linha já casada mostra
+`valor_real`, e o total do mês vem de `transacao.valor` (`realizado_do_mes`) —
+gravar no lançamento não mudava nem a linha nem o total. Medido: as **218**
+linhas casadas do banco real têm `valor_real` preenchido, ou seja, o clique era
+um no-op em 100% dos casos.
+
+A regra passou a ser uma só, `valorEditavel()`, usada pelos dois lados:
+
+| Linha | Editável? | Para onde vai a edição |
+|---|:---:|---|
+| em aberto, sem transação (inclui avulso) | **sim** | `projecao_manual` do mês |
+| casada com o extrato (`transacao_id`) | não | o número é do banco — a dica diz de onde veio |
+| que **é** uma transação (id negativo) | não | idem |
+| cancelada no mês | não | reative primeiro, senão o 0 venceria a edição |
+
+Onde não é editável, a linha agora **diz por quê** na dica, em vez de aceitar um
+clique que não faz nada.
+
 ---
 
 ## Duas visões do mês
