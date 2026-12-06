@@ -1,6 +1,7 @@
 import { useEffect, useState, useCallback, Fragment } from 'react'
 import { api } from '../lib/api'
 import { formatBRL, mesRefLabel, currentMesRef, prevMesRef, nextMesRef, cn } from '../lib/utils'
+import { NovoItemAvulso } from '../components/NovoItemAvulso'
 
 interface Lancamento {
   id: number
@@ -297,6 +298,11 @@ export function MesAtual({ onPlanejarResgates }: { onPlanejarResgates?: () => vo
   // data. O alerta de vencimento é o subconjunto urgente disso.
   const [soPendencias, setSoPendencias] = useState(false)
 
+  // menu do botão direito: cadastrar aqui mesmo um gasto/entrada que só
+  // acontece neste mês, sem ir ao Catálogo e voltar
+  const [menu, setMenu] = useState<{ x: number; y: number } | null>(null)
+  const [avulso, setAvulso] = useState<'despesa' | 'receita' | null>(null)
+
   const load = useCallback(async () => {
     setLoading(true)
     try {
@@ -318,6 +324,38 @@ export function MesAtual({ onPlanejarResgates }: { onPlanejarResgates?: () => vo
   }, [mesRef])
 
   useEffect(() => { load() }, [load])
+
+  /** Botão direito na tela do mês abre o menu de criação.
+   *
+   *  Em campo de texto o menu nativo continua valendo: ali o botão direito
+   *  serve para copiar e colar, e tomá-lo seria trocar uma função que o
+   *  usuário espera por outra que ele não espera naquele lugar. */
+  function abrirMenu(e: React.MouseEvent) {
+    if ((e.target as HTMLElement).closest('input, textarea, select')) return
+    e.preventDefault()
+    // encosta o menu na borda quando o clique é no rodapé/direita, senão ele
+    // nasceria fora da janela e o usuário não veria as opções
+    setMenu({
+      x: Math.min(e.clientX, window.innerWidth - 190),
+      y: Math.min(e.clientY, window.innerHeight - 90),
+    })
+  }
+
+  useEffect(() => {
+    if (!menu) return
+    const fechar = () => setMenu(null)
+    const porTecla = (e: KeyboardEvent) => { if (e.key === 'Escape') setMenu(null) }
+    window.addEventListener('click', fechar)
+    window.addEventListener('keydown', porTecla)
+    // `capture`: a rolagem acontece num container interno e não borbulha até a
+    // window — sem isto o menu ficaria flutuando longe de onde foi aberto
+    window.addEventListener('scroll', fechar, true)
+    return () => {
+      window.removeEventListener('click', fechar)
+      window.removeEventListener('keydown', porTecla)
+      window.removeEventListener('scroll', fechar, true)
+    }
+  }, [menu])
 
   /** Editar o valor de uma linha.
    *
@@ -410,7 +448,7 @@ export function MesAtual({ onPlanejarResgates }: { onPlanejarResgates?: () => vo
   }, {})
 
   return (
-    <div className="flex flex-col h-full pt-3">
+    <div className="flex flex-col h-full pt-3" onContextMenu={abrirMenu}>
       {/* Header */}
       <div className="px-6 pb-4 flex items-center justify-between flex-none">
         <div className="flex items-center gap-3">
@@ -725,6 +763,28 @@ export function MesAtual({ onPlanejarResgates }: { onPlanejarResgates?: () => vo
           </div>
         )}
       </div>
+
+      {menu && (
+        <div className="fixed z-50 min-w-[11rem] rounded-md border border-zinc-700 bg-zinc-900 shadow-xl py-1"
+          style={{ left: menu.x, top: menu.y }}
+          onContextMenu={e => e.preventDefault()}>
+          <p className="px-3 py-1 text-[10px] uppercase tracking-wide text-zinc-600">
+            {mesRefLabel(mesRef)}
+          </p>
+          {(['despesa', 'receita'] as const).map(n => (
+            <button key={n} onClick={() => { setAvulso(n); setMenu(null) }}
+              className="block w-full text-left px-3 py-1.5 text-sm text-zinc-300 hover:bg-zinc-800 transition-colors">
+              Nova {n === 'despesa' ? 'despesa' : 'receita'}
+            </button>
+          ))}
+        </div>
+      )}
+
+      {avulso && (
+        <NovoItemAvulso natureza={avulso} mesRef={mesRef}
+          onFechar={() => setAvulso(null)}
+          onCriado={() => { setAvulso(null); load() }} />
+      )}
     </div>
   )
 }

@@ -55,7 +55,15 @@ export const api = {
     list: (mes: string) => get(`/api/lancamentos?mes=${mes}`),
     update: (id: number, fields: Record<string, unknown>) => patch(`/api/lancamentos/${id}`, fields),
     resumo: (mes: string) => get(`/api/resumo?mes=${mes}`),
-    consolidado: (mes: string) => get(`/api/consolidado?mes=${mes}`)
+    consolidado: (mes: string) => get(`/api/consolidado?mes=${mes}`),
+    // item não recorrente criado pelo Mês Atual, com valor valendo só naquele
+    // mês (doc 14). Cria o item no catálogo e fixa o valor do mês de uma vez.
+    itemAvulso: (payload: {
+      natureza: 'despesa' | 'receita'; mes_ref: string; nome: string; valor: number
+      categoria_id?: number | null; tipo_valor?: string; padrao_variabilidade?: string
+      varios_por_mes?: boolean; regras_match?: string
+      dia_vencimento?: number | null; dia_recebimento?: number | null; tipo?: string
+    }) => post('/api/mes/item-avulso', payload)
   },
   projecao: {
     /** Corrige a projeção de um item num mês. `valor: null` apaga a correção e

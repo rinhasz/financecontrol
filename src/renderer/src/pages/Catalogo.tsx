@@ -24,7 +24,10 @@ interface Item {
 
 interface Categoria { id: number; nome: string }
 
-const TIPO_RECEITA_LABEL: Record<string, string> = {
+// exportados para o modal de item avulso do Mês Atual (NovoItemAvulso.tsx)
+// usar os mesmos rótulos — duplicar estes mapas garantiria que um dia as duas
+// telas chamassem a mesma coisa por nomes diferentes
+export const TIPO_RECEITA_LABEL: Record<string, string> = {
   salario: 'Salário', juros: 'Juros', reembolso: 'Reembolso',
   aluguel: 'Aluguel', contas_a_receber: 'Contas a receber', outra: 'Outra',
   resgate_mensal: 'Resgate mensal', resgate_esporadico: 'Resgate esporádico',
@@ -43,7 +46,7 @@ const PROJECAO_LABEL: Record<string, string> = {
   valor_fixo: 'Valor fixo (cravado, pode ser zero)'
 }
 
-const PADRAO_LABEL: Record<string, string> = {
+export const PADRAO_LABEL: Record<string, string> = {
   fixa: 'Fixa', variavel_sazonal: 'Sazonal', variavel_nao_sazonal: 'Variável',
   reajuste_anual: 'Reajuste anual', anual: 'Anual', sem_dados: 'Sem dados'
 }
