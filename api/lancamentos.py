@@ -235,6 +235,11 @@ def _esporadicas_do_mes(conn, mes_ref: str, natureza: str = 'despesa'):
         'objetivo': r['objetivo'],
         'linha_digitavel': None,
         'tipo_codigo': None,
+        # esta linha é a própria transação, não um lançamento: não há mês para
+        # cancelar (o gasto já aconteceu). Vai explícito para a tela não ter de
+        # distinguir "campo ausente" de "não cancelado".
+        'cancelado_no_mes': 0,
+        'fixado_no_mes': 0,
     } for r in rows]
 
 
@@ -385,6 +390,74 @@ def update_lancamento(lid):
     conn.commit()
     conn.close()
     return jsonify({'ok': True})
+
+
+@bp.route('/lancamentos/cancelar-no-mes', methods=['POST'])
+def cancelar_no_mes():
+    """Diz que este item **não acontece neste mês** — e só neste.
+
+    O caso real: despesa recorrente que vem 10x por ano, não 12. Os dois
+    caminhos que existiam não serviam:
+
+    - **desativar no catálogo** mata o item em todos os meses, inclusive nos
+      passados em que ele aconteceu;
+    - **corrigir a previsão para 0,00** zera o número, mas a linha continua em
+      aberto: entra em "pendências", pode ganhar selo de atrasado e segue
+      disputando transação no batimento. Some do total e não some do caminho —
+      que é justamente o incômodo que se quer tirar.
+
+    Cancelar é um estado próprio (`cancelado_no_mes`), reversível pelo mesmo
+    endpoint com `cancelado: false`. Não apaga nada: o lançamento continua ali,
+    a série histórica que alimenta a projeção fica intacta, e descancelar
+    devolve a linha ao cálculo automático.
+
+    Mês que já tem movimento não é cancelável: o que aconteceu, aconteceu.
+    """
+    import re as _re
+    from .motor_batimento import cfg
+
+    data = request.json or {}
+    natureza = data.get('natureza', 'despesa')
+    if natureza not in ('despesa', 'receita'):
+        return jsonify({'ok': False, 'msg': 'natureza deve ser "despesa" ou "receita"'}), 400
+
+    mes_ref = (data.get('mes_ref') or '').strip()
+    if not _re.fullmatch(r'\d{4}-(0[1-9]|1[0-2])', mes_ref):
+        return jsonify({'ok': False, 'msg': 'mes_ref inválido — use AAAA-MM'}), 400
+
+    try:
+        item_id = int(data.get('item_id'))
+    except (TypeError, ValueError):
+        return jsonify({'ok': False, 'msg': 'item_id é obrigatório'}), 400
+
+    cancelado = bool(data.get('cancelado', True))
+    c = cfg(natureza)
+
+    with db() as conn:
+        item = conn.execute(
+            f"SELECT nome FROM {c['catalogo']} WHERE id = ?", (item_id,)).fetchone()
+        if not item:
+            return jsonify({'ok': False, 'msg': 'Item não encontrado'}), 404
+
+        atual = conn.execute(
+            f"SELECT status FROM {c['lancamento']} WHERE mes_ref = ? AND {c['fk']} = ?",
+            (mes_ref, item_id)).fetchone()
+        if atual and atual['status'] != 'nao_encontrado':
+            return jsonify({'ok': False, 'msg': (
+                f'"{item["nome"]}" já tem movimento registrado em {mes_ref} — '
+                'desfaça o casamento antes de cancelar o mês.')}), 409
+
+        # O lançamento pode não existir ainda (mês nunca aberto). Criar com 0 e
+        # já cancelado deixa a decisão gravada para quando o mês abrir, em vez
+        # de depender de o usuário ter visitado a tela antes.
+        conn.execute(
+            f"INSERT OR IGNORE INTO {c['lancamento']} (mes_ref, {c['fk']}, valor_esperado, status) "
+            "VALUES (?,?,0,'nao_encontrado')", (mes_ref, item_id))
+        conn.execute(
+            f"UPDATE {c['lancamento']} SET cancelado_no_mes = ? WHERE mes_ref = ? AND {c['fk']} = ?",
+            (1 if cancelado else 0, mes_ref, item_id))
+
+    return jsonify({'ok': True, 'cancelado': cancelado, 'nome': item['nome']})
 
 
 @bp.route('/mes/item-avulso', methods=['POST'])

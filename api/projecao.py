@@ -184,8 +184,20 @@ def projecoes_do_mes(conn, natureza: str, mes_ref: str) -> dict:
 
     corrente = mes_corrente(conn)
     manuais = manuais_do_mes(conn, natureza, mes_ref)
+
+    # Itens que o usuário disse que **não acontecem neste mês** (doc 14).
+    # Projeção zero, com precedência sobre a correção manual: cancelar é a
+    # decisão mais recente e mais forte — se ainda valesse o número corrigido
+    # antes, cancelar não teria efeito nenhum no total.
+    cancelados = {r['item_id'] for r in conn.execute(
+        f"SELECT {c['fk']} AS item_id FROM {c['lancamento']} "
+        "WHERE mes_ref = ? AND cancelado_no_mes = 1", (mes_ref,)).fetchall()}
+
     out = {}
     for i in itens:
+        if i['id'] in cancelados:
+            out[i['id']] = 0.0
+            continue
         # `is not None` e não `or`: uma correção de 0,00 é uma decisão do
         # usuário ("não vai acontecer"), não um valor ausente.
         if i['id'] in manuais:
@@ -211,6 +223,9 @@ def projecoes_do_mes(conn, natureza: str, mes_ref: str) -> dict:
         "  AND d.ativo = 1 AND d.recorrencia != 'fixa'", (mes_ref,)
     ).fetchall():
         item = r['item_id']
+        if item in cancelados:
+            out[item] = 0.0
+            continue
         valor = manuais[item] if item in manuais else (r['valor_esperado'] or 0.0)
         out[item] = round(valor, 2)
     return out

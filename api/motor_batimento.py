@@ -92,6 +92,12 @@ def carregar_lancamentos(conn, natureza: str, mes_ref: str) -> list:
     previsão, ele pode ser casado automaticamente como qualquer outro — deixá-lo
     de fora obrigaria a associar à mão justamente o gasto que já se sabia que
     viria.
+
+    `cancelado_no_mes=0` pelo motivo oposto: o usuário disse que aquilo não
+    acontece neste mês, então casar uma transação com ele automaticamente seria
+    contradizê-lo em silêncio. Se o débito aparecer mesmo assim, ele fica na
+    seção 3 para ser associado à mão — e aí é uma decisão consciente, que é o
+    que o caso merece.
     """
     c = cfg(natureza)
     rows = conn.execute(f"""
@@ -100,6 +106,7 @@ def carregar_lancamentos(conn, natureza: str, mes_ref: str) -> list:
         FROM {c['lancamento']} l JOIN {c['catalogo']} d ON d.id = l.{c['fk']}
         WHERE l.mes_ref=? AND l.status='nao_encontrado'
           AND d.ativo=1 AND (d.recorrencia='fixa' OR l.fixado_no_mes=1)
+          AND l.cancelado_no_mes=0
     """, (mes_ref,)).fetchall()
     return [dict(r) for r in rows]
 

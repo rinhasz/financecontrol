@@ -461,6 +461,22 @@ def init_db():
     if cols_lr and 'fixado_no_mes' not in cols_lr:
         conn.execute('ALTER TABLE lancamento_receita ADD COLUMN fixado_no_mes INTEGER NOT NULL DEFAULT 0')
 
+    # migração: "este item recorrente não acontece NESTE mês" (doc 14).
+    #
+    # O caso real: despesa que vem 10x por ano, não 12. Desativar no catálogo
+    # mataria os outros meses; corrigir a previsão para 0,00 zera o número mas
+    # deixa a linha cobrando atenção em pendências e vencimento, que é
+    # exatamente o incômodo que se quer tirar.
+    #
+    # Campo próprio, e não "projeção manual igual a zero": já existem 5
+    # projeções manuais zeradas no banco real, e reinterpretá-las como
+    # canceladas mudaria em silêncio o que o usuário vê em meses já revisados.
+    # Zero é um valor; cancelado é uma intenção.
+    if 'cancelado_no_mes' not in colunas:
+        conn.execute('ALTER TABLE lancamento ADD COLUMN cancelado_no_mes INTEGER NOT NULL DEFAULT 0')
+    if cols_lr and 'cancelado_no_mes' not in cols_lr:
+        conn.execute('ALTER TABLE lancamento_receita ADD COLUMN cancelado_no_mes INTEGER NOT NULL DEFAULT 0')
+
     # migração: recorrência (doc 14). O padrão 'fixa' preserva exatamente o
     # comportamento de todas as despesas já cadastradas — só o que o usuário
     # marcar como esporádica muda de vida.
