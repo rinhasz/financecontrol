@@ -762,6 +762,107 @@ Pelo mesmo motivo, débito estornado voltou a ser candidato do batimento.
 
 ---
 
+## Item avulso: não recorrente, com valor fixado num mês só
+
+Pedido do usuário: *"ao clicar com o botão direito na tela do mês atual, um
+menu com Nova Despesa e Nova Receita; preencho os mesmos campos de uma nova
+despesa, mas ela já vem carimbada como não recorrente, fica no catálogo e com o
+valor fixado somente para o mês em questão"*.
+
+É o caso que nenhum caminho cobria: um gasto que se sabe que vem **neste** mês
+e não vai se repetir — o conserto do portão, uma consulta, um reembolso
+combinado. Pelo Catálogo dava para cadastrar o item, mas o valor digitado lá
+(`valor_padrao`/`valor_projecao`) vale para **todo** mês. Pela linha do mês dava
+para corrigir a previsão, mas só de um item que já existe. As duas metades
+nunca se encontravam.
+
+`POST /api/mes/item-avulso` faz as duas numa transação só: cria o item no
+catálogo como `esporadica` e fixa o valor naquele `mes_ref`. Numa transação
+porque criar o item e não fixar o valor deixaria um item órfão no catálogo e o
+mês sem a linha — o pedido teria "funcionado pela metade".
+
+### O valor mora no lançamento, e `fixado_no_mes` é o que o deixa visível
+
+`lancamento` é por (mês, item) por definição — `UNIQUE(mes_ref, despesa_id)` —
+então ele **é** a estrutura "valor deste mês". O problema é que o §1 deste
+documento diz que esporádica não gera lançamento, e a consulta do Mês Atual
+esconde o lançamento de esporádica sem movimento:
+
+```sql
+AND (d.recorrencia = 'fixa' OR l.status != 'nao_encontrado')
+```
+
+Esse filtro existe por um bom motivo (resíduo da época em que todo item abria
+previsão), mas esconderia justamente a linha que o usuário acabou de criar. Daí
+a coluna `fixado_no_mes`, e **não** uma heurística do tipo "mostre se tiver
+valor": no banco real há **39 lançamentos escondidos com valor > 0**, em 19
+itens, indo até 2027-01. Mostrá-los de uma vez mudaria o total de vários meses
+já fechados — o princípio 5 ao contrário.
+
+> A regra do §1 continua valendo onde importa: esporádica não gera lançamento
+> **automático**. `garantir_lancamentos` segue ignorando-a. O que mudou é que
+> agora existe um gesto explícito do usuário que cria um, para um mês só.
+
+### Quatro pontos de integração, porque mostrar a linha não basta
+
+| Onde | O que mudou | Por quê |
+|---|---|---|
+| `/api/lancamentos` | `OR l.fixado_no_mes = 1` no filtro | a linha precisa aparecer antes de haver transação |
+| `projecoes_do_mes` | soma o valor fixado | sem isso a linha apareceria **sem entrar no total do mês** nem na calculadora de resgate — princípio 5 |
+| `carregar_lancamentos` | `OR l.fixado_no_mes = 1` | tendo previsão, pode ser casado pelo batimento como qualquer outro |
+| — | correção manual tem precedência | é assim que editar o valor na própria linha funciona, pelo caminho que já existia |
+
+O segundo é o que custaria caro se fosse esquecido, e é também por que o valor
+entra por `projecoes_do_mes` e não direto na lista: aquele é o ponto único por
+onde passam resumo, consolidado, lista do mês e calculadora. Entrando ali, os
+quatro concordam de graça.
+
+A correção manual ter precedência resolve o resto: `saveValor` no Mês Atual
+manda uma linha em aberto para `projecao_manual`, e para esporádica isso não
+fazia nada — a edição sumiria em silêncio.
+
+### O que o formulário fixa, e o que ele pergunta
+
+Os campos são os do Catálogo, de propósito: o item entra lá de verdade e vai
+precisar de categoria e palavras-chave para o batimento reconhecê-lo. Duas
+coisas não são escolha:
+
+- **`recorrencia = 'esporadica'`** — o carimbo que o pedido pede;
+- **`valor_padrao` fica vazio** — ele valeria para todo mês, que é exatamente o
+  que este caminho não quer.
+
+E uma diverge do padrão do Catálogo: **"mais de um por mês" nasce desmarcado**.
+Lá o item novo nasce aceitando vários, mas lá não há valor fixado; aqui há, e
+`totalizar()` só perdoa a diferença entre o pago e o previsto quando o item é
+único no mês. Com "vários" marcado, uma despesa de 1.480 paga por 1.400 seguiria
+cobrando os 80 restantes como se faltasse acontecer.
+
+### Nome repetido: três respostas diferentes
+
+| Situação | O que acontece |
+|---|---|
+| nome novo | cria o item e fixa o valor |
+| nome de item **esporádico** já existente | reaproveita o item e fixa o valor **deste** mês |
+| nome de item **recorrente** | recusa (409), mandando corrigir na linha do mês |
+
+O segundo é o caso bom: "conserto do portão" em dezembro por 1.480 e em janeiro
+por 90 é **um** item do catálogo com dois valores mensais próprios. O terceiro
+é recusado porque item recorrente já tem um valor por mês vindo da projeção —
+fixar outro por aqui daria dois números para a mesma linha, sem o usuário saber
+qual vale.
+
+Mês que já tem movimento registrado para o item também é recusado: o que
+aconteceu não se sobrescreve.
+
+### O menu
+
+Botão direito em qualquer ponto da tela do mês. **Em campo de texto o menu
+nativo continua valendo** — ali o botão direito serve para copiar e colar, e
+tomá-lo seria trocar uma função esperada por outra que não se espera naquele
+lugar. Fecha com Esc, clique fora ou rolagem.
+
+---
+
 ## Duas visões do mês
 
 | | Analítica | Consolidada |

@@ -265,6 +265,40 @@ A seção 2 passou a oferecer também as já casadas, marcadas com o dono atual.
 Confirmar libera o anterior. O backend já fazia a parte dele: `_persistir_par`
 reverte o lançamento antigo e desaprende a regra errada.
 
+**"Botão direito no Mês Atual com Nova Despesa e Nova Receita — já carimbada
+como não recorrente, no catálogo, com o valor fixado só para aquele mês"**
+O caso que nenhum caminho cobria: um gasto que vem **neste** mês e não se
+repete. Pelo Catálogo dava para criar o item, mas o valor de lá vale para todo
+mês; pela linha do mês dava para corrigir a previsão, mas só de item que já
+existe. `POST /api/mes/item-avulso` faz as duas numa transação só.
+
+O valor mora no **lançamento**, que é por (mês, item) por definição. O estorvo
+era o filtro que esconde lançamento de esporádica sem movimento — ele apagaria
+justamente a linha recém-criada. Daí a coluna `fixado_no_mes`, e não um
+"mostre se tiver valor": o banco real tem **39 lançamentos escondidos com
+valor > 0**, e a heurística ressuscitaria os 39, mudando o total de meses já
+fechados.
+
+Mostrar a linha era a parte fácil. O que custaria caro:
+
+- o valor entra por `projecoes_do_mes`, o ponto único por onde passam resumo,
+  consolidado, lista e calculadora. Fora dali a linha apareceria na tela **sem
+  somar no total do mês** — o princípio 5 ao contrário, e a forma mais cara de
+  errar, porque a tela continuaria parecendo certa;
+- a correção manual mantém precedência, que é o que faz editar o valor na
+  própria linha funcionar. Sem isso `saveValor` gravaria em `projecao_manual`,
+  que para esporádica era ignorado: a edição sumiria em silêncio;
+- o batimento passou a aceitá-lo como candidato — tendo previsão, pode casar
+  sozinho em vez de obrigar a associar à mão o gasto que já se sabia que viria.
+
+Nome repetido tem três respostas: cria, reaproveita (item esporádico — "conserto
+do portão" pode ser 1.480 em dezembro e 90 em janeiro, um item e dois valores) ou
+recusa (item recorrente já tem valor por mês; dois números para a mesma linha
+seria pior que recusar).
+
+Verificado com o código de HEAD e o novo rodando lado a lado contra cópias do
+mesmo banco: **6 meses, todas as linhas e todos os totais idênticos**.
+
 ---
 
 ## Busca em emails

@@ -75,12 +75,21 @@ Substitui a cópia de aba. Chave única por mês + despesa.
 | data_pagamento | DATE (nullable) | Data real do débito |
 | linha_digitavel | TEXT (nullable) | Código de pagamento achado por email — boleto **ou** Pix (ver doc 08) |
 | tipo_codigo | TEXT (nullable) | `boleto` \| `pix` — qual código está em `linha_digitavel`; define o rótulo do botão em Mês Atual |
+| fixado_no_mes | INTEGER (0/1) | Previsão **digitada pelo usuário para este mês**, não calculada. Faz o lançamento de item esporádico aparecer na tela mesmo sem transação (doc 14) |
 
 **UNIQUE(mes_ref, despesa_id)** — é o que permite `INSERT OR IGNORE` para
-"garantir que o lançamento do mês existe" sem duplicar.
+"garantir que o lançamento do mês existe" sem duplicar. É também o que faz de
+`lancamento` o lugar certo para um valor que vale **só num mês**.
 
 `linha_digitavel`/`tipo_codigo` são preenchidos pela busca de emails e **não
 alteram status de pagamento** — servem só para copiar o código na hora de pagar.
+
+`fixado_no_mes` existe porque lançamento de esporádica normalmente fica
+escondido (é resíduo da época em que todo item abria previsão). Precisa ser
+coluna, e não heurística: no banco real há **39 lançamentos escondidos com
+valor > 0**, e distinguir por "tem valor" ressuscitaria os 39 de uma vez,
+mudando o total de meses já fechados. `lancamento_receita` tem o mesmo campo,
+pelo mesmo motivo.
 
 ---
 
@@ -154,8 +163,9 @@ porque dois campos que precisam concordar acabam discordando.
 
 ## lancamento_receita (instância mensal de uma receita fixa)
 
-Espelho de `lancamento`. Só existe para receitas `fixa` — esporádica não gera
-lançamento (ver `recorrencia` acima).
+Espelho de `lancamento`. Existe para receitas `fixa` — e, desde o item avulso
+do Mês Atual, também para a esporádica cujo valor foi **fixado à mão naquele
+mês** (`fixado_no_mes = 1`, doc 14).
 
 | Campo | Tipo | Descrição |
 |-------|------|-----------|
@@ -167,6 +177,7 @@ lançamento (ver `recorrencia` acima).
 | transacao_id | INTEGER FK → transacao (nullable) | |
 | valor_real | REAL (nullable) | |
 | data_recebimento | TEXT (nullable) | |
+| fixado_no_mes | INTEGER (0/1) | Igual ao de `lancamento` |
 
 **UNIQUE(mes_ref, receita_id)**
 
