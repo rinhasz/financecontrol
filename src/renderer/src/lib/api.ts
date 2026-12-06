@@ -63,7 +63,11 @@ export const api = {
       categoria_id?: number | null; tipo_valor?: string; padrao_variabilidade?: string
       varios_por_mes?: boolean; regras_match?: string
       dia_vencimento?: number | null; dia_recebimento?: number | null; tipo?: string
-    }) => post('/api/mes/item-avulso', payload)
+    }) => post('/api/mes/item-avulso', payload),
+    // "este item não acontece neste mês" — reversível com cancelado: false
+    cancelarNoMes: (payload: {
+      natureza: 'despesa' | 'receita'; item_id: number; mes_ref: string; cancelado: boolean
+    }) => post('/api/lancamentos/cancelar-no-mes', payload)
   },
   projecao: {
     /** Corrige a projeção de um item num mês. `valor: null` apaga a correção e

@@ -12,6 +12,10 @@ interface Lancamento {
   valor_esperado: number
   valor_real: number | null
   status: 'pago' | 'agendado' | 'nao_encontrado'
+  // transação do extrato casada com esta linha. É ela que decide se o valor é
+  // editável: havendo transação, o número é o do banco — e o total do mês vem
+  // dela (realizado_do_mes soma `transacao.valor`), não do lançamento.
+  transacao_id?: number | null
   data_pagamento: string | null
   linha_digitavel: string | null
   tipo_codigo: 'boleto' | 'pix' | null
@@ -21,6 +25,10 @@ interface Lancamento {
   descricao_transacao?: string
   // a previsão desta linha foi corrigida à mão neste mês (api/projecao.py)
   projecao_manual?: boolean
+  // "este item não acontece neste mês" — item recorrente que vem 10x por ano,
+  // por exemplo. Zera a previsão e tira a linha das cobranças, sem desativar o
+  // item nos outros meses (doc 14)
+  cancelado_no_mes?: number
   // vencimento esperado, calculado no servidor: a competência atravessa dois
   // meses do calendário, então a data não se monta só com o mes_ref
   data_prevista?: string | null
@@ -36,10 +44,12 @@ interface Receita {
   valor_esperado: number
   valor_real: number | null
   status: 'recebido' | 'previsto' | 'nao_encontrado'
+  transacao_id?: number | null
   data_recebimento: string | null
   descricao_transacao?: string
   objetivo?: string | null
   projecao_manual?: boolean
+  cancelado_no_mes?: number
   // dia previsto de recebimento, calculado no servidor (igual à despesa)
   data_prevista?: string | null
   dias_para_vencer?: number | null
@@ -71,6 +81,15 @@ const TIPO_LABEL: Record<string, string> = {
   resgate_mensal: 'Resgate mensal', resgate_esporadico: 'Resgate esporádico',
   estorno: 'Estorno', transferencia: 'Transferência'
 }
+
+/** A linha sobre a qual o menu do botão direito vai agir. `null` quando o
+ *  clique foi em área vazia da tela — aí o menu só oferece criar. */
+type AlvoMenu = {
+  natureza: 'despesa' | 'receita'
+  itemId: number
+  nome: string
+  cancelado: boolean
+} | null
 
 // Os mesmos tipos que o backend trata como "não é renda" (api/receitas.py).
 // Aqui só decide em qual bloco a linha aparece; o total vem pronto do resumo,
@@ -106,6 +125,34 @@ function SeloPrevisto({ manual, onLimpar }: { manual?: boolean; onLimpar?: () =>
   )
 }
 
+/** O valor desta linha pode ser editado na tela?
+ *
+ *  A regra é **ter ou não transação do extrato**, e não a recorrência do item.
+ *  Testar a recorrência era errado de dois jeitos:
+ *
+ *  - travava o item **não recorrente com valor fixado no mês** (o avulso criado
+ *    pelo botão direito, doc 14). Ele tem lançamento próprio e nenhuma
+ *    transação: o número é do usuário, e era justamente o que não dava para
+ *    corrigir;
+ *  - deixava clicável a linha **já casada**, onde a edição não tinha efeito
+ *    nenhum — o valor exibido é `valor_real` e o total do mês vem de
+ *    `transacao.valor` (`realizado_do_mes`), então gravar no lançamento não
+ *    mudava nem a linha nem o total. Clique sem efeito e sem aviso.
+ *
+ *  Havendo transação, quem manda é o extrato: a linha mostra de onde o número
+ *  veio em vez de aceitar um palpite que faria a linha discordar do total.
+ */
+function valorEditavel(l: {
+  id: number; transacao_id?: number | null; cancelado_no_mes?: number
+}): boolean {
+  // cancelada no mês: a previsão é 0 por decisão do usuário e tem precedência
+  // sobre a correção manual (api/projecao.py). Deixar clicar aqui seria outro
+  // clique sem efeito — reative primeiro, aí o valor volta a valer.
+  if (l.cancelado_no_mes) return false
+  // id negativo = linha que **é** uma transação (esporádica, doc 14)
+  return l.id > 0 && !l.transacao_id
+}
+
 /** Quantos dias antes do vencimento uma despesa não agendada vira alerta.
  *  Três dias é o que sobra para agendar e ainda cair na data — abaixo disso já
  *  é corrida contra o relógio do banco. */
@@ -116,6 +163,7 @@ const DIAS_ALERTA = 3
 interface Vencivel {
   status: string
   dias_para_vencer?: number | null
+  cancelado_no_mes?: number
 }
 
 /** `null` quando não há o que alertar.
@@ -130,6 +178,9 @@ interface Vencivel {
  *    dois casos é para olhar.
  */
 function urgencia(l: Vencivel): 'atrasado' | 'urgente' | null {
+  // cancelado no mês não vence: o usuário já disse que não acontece. Cobrar
+  // mesmo assim é o incômodo que cancelar existe para tirar.
+  if (l.cancelado_no_mes) return null
   const feito = l.status === 'pago' || l.status === 'recebido'
   if (feito) return null
   const d = l.dias_para_vencer
@@ -298,10 +349,11 @@ export function MesAtual({ onPlanejarResgates }: { onPlanejarResgates?: () => vo
   // data. O alerta de vencimento é o subconjunto urgente disso.
   const [soPendencias, setSoPendencias] = useState(false)
 
-  // menu do botão direito: cadastrar aqui mesmo um gasto/entrada que só
-  // acontece neste mês, sem ir ao Catálogo e voltar
-  const [menu, setMenu] = useState<{ x: number; y: number } | null>(null)
+  // menu do botão direito. Em cima de uma linha ele age sobre ela (cancelar o
+  // mês); em qualquer outro lugar da tela, só oferece criar.
+  const [menu, setMenu] = useState<{ x: number; y: number; alvo: AlvoMenu } | null>(null)
   const [avulso, setAvulso] = useState<'despesa' | 'receita' | null>(null)
+  const [aviso, setAviso] = useState('')
 
   const load = useCallback(async () => {
     setLoading(true)
@@ -330,15 +382,49 @@ export function MesAtual({ onPlanejarResgates }: { onPlanejarResgates?: () => vo
    *  Em campo de texto o menu nativo continua valendo: ali o botão direito
    *  serve para copiar e colar, e tomá-lo seria trocar uma função que o
    *  usuário espera por outra que ele não espera naquele lugar. */
-  function abrirMenu(e: React.MouseEvent) {
+  function abrirMenu(e: React.MouseEvent, alvo: AlvoMenu = null) {
     if ((e.target as HTMLElement).closest('input, textarea, select')) return
     e.preventDefault()
+    e.stopPropagation()
+    setAviso('')
     // encosta o menu na borda quando o clique é no rodapé/direita, senão ele
     // nasceria fora da janela e o usuário não veria as opções
     setMenu({
-      x: Math.min(e.clientX, window.innerWidth - 190),
-      y: Math.min(e.clientY, window.innerHeight - 90),
+      x: Math.min(e.clientX, window.innerWidth - 230),
+      y: Math.min(e.clientY, window.innerHeight - (alvo ? 140 : 90)),
+      alvo,
     })
+  }
+
+  /** Linha que pode ter o mês cancelado: precisa ser um lançamento de verdade
+   *  (id positivo — esporádica vinda de transação não tem mês a cancelar, o
+   *  gasto já aconteceu) e ainda estar em aberto. */
+  function alvoDaLinha(l: Lancamento | Receita, natureza: 'despesa' | 'receita'): AlvoMenu {
+    if (l.id < 0 || l.status !== 'nao_encontrado') return null
+    return {
+      natureza, itemId: l.item_id, nome: l.item_nome,
+      cancelado: l.cancelado_no_mes === 1,
+    }
+  }
+
+  /** Cancela (ou reativa) o item neste mês. Não apaga nada: zera a previsão do
+   *  mês e tira a linha das cobranças; reativar devolve ao cálculo normal. */
+  async function alternarCancelado(alvo: NonNullable<AlvoMenu>) {
+    setAviso('')
+    try {
+      const r = await api.lancamentos.cancelarNoMes({
+        natureza: alvo.natureza, item_id: alvo.itemId,
+        mes_ref: mesRef, cancelado: !alvo.cancelado,
+      })
+      if (!r.ok) { setAviso(r.msg || 'Não consegui cancelar'); return }
+      load()
+    } catch (e) {
+      // o backend recusa mês que já tem movimento, e a mensagem diz o que
+      // fazer — engoli-la deixaria o clique sem efeito e sem explicação
+      let msg = String(e)
+      try { msg = JSON.parse(msg.replace(/^Error:\s*/, '')).msg ?? msg } catch { /* não era JSON */ }
+      setAviso(msg)
+    }
   }
 
   useEffect(() => {
@@ -433,7 +519,8 @@ export function MesAtual({ onPlanejarResgates }: { onPlanejarResgates?: () => vo
   const somaPorStatus = (itens: Lancamento[], st: Lancamento['status']) =>
     itens.filter(l => l.status === st).reduce((s, l) => s + valorDaLinha(l), 0)
 
-  const pendentes = lancamentos.filter(l => l.status === 'nao_encontrado')
+  // cancelado no mês não é pendência: já foi decidido que não acontece
+  const pendentes = lancamentos.filter(l => l.status === 'nao_encontrado' && !l.cancelado_no_mes)
   // atrasado e urgente são avisos diferentes: um já passou do dia, o outro
   // ainda dá tempo. Somá-los num contador só apagaria a diferença.
   const atrasados = [...lancamentos, ...receitas].filter(x => urgencia(x) === 'atrasado')
@@ -510,6 +597,18 @@ export function MesAtual({ onPlanejarResgates }: { onPlanejarResgates?: () => vo
           </button>
         </div>
       </div>
+
+      {/* recusa do servidor (ex: cancelar mês que já tem movimento). Sem isto o
+          clique no menu não teria efeito nem explicação. */}
+      {aviso && (
+        <div className="mx-6 mb-3 flex items-start gap-3 rounded-md border border-amber-800/40 bg-amber-950/20 px-3 py-2">
+          <p className="flex-1 text-sm text-amber-300">⚠ {aviso}</p>
+          <button onClick={() => setAviso('')}
+            className="text-xs text-amber-500/70 hover:text-amber-300 transition-colors">
+            fechar
+          </button>
+        </div>
+      )}
 
       {/* Resumo cards — o caixa do mês: o que entrou como renda, o que entrou
           sem ser renda, e o que saiu. Cada um partido entre o que se repete
@@ -673,12 +772,14 @@ export function MesAtual({ onPlanejarResgates }: { onPlanejarResgates?: () => vo
             {renda.length > 0 && (
               <BlocoReceitas titulo="Receitas" itens={renda}
                 onLimparProjecao={id => limparProjecao('receita', id)}
-                onCorrigir={corrigirReceita} />
+                onCorrigir={corrigirReceita}
+                onMenu={(e, r) => abrirMenu(e, alvoDaLinha(r, 'receita'))} />
             )}
             {movimentacao.length > 0 && (
               <BlocoReceitas titulo="Movimentação — não é renda" itens={movimentacao}
                 onLimparProjecao={id => limparProjecao('receita', id)}
-                onCorrigir={corrigirReceita} esmaecido />
+                onCorrigir={corrigirReceita} esmaecido
+                onMenu={(e, r) => abrirMenu(e, alvoDaLinha(r, 'receita'))} />
             )}
 
             {Object.entries(byCategory).map(([cat, items]) => (
@@ -696,9 +797,22 @@ export function MesAtual({ onPlanejarResgates }: { onPlanejarResgates?: () => vo
                   <table className="w-full text-sm">
                     <tbody>
                       {items.map((l, i) => (
-                        <tr key={l.id} className={cn('transition-colors', ROW_BG[l.status], i > 0 && 'border-t border-zinc-800/40')}>
+                        <tr key={l.id}
+                          onContextMenu={e => abrirMenu(e, alvoDaLinha(l, 'despesa'))}
+                          className={cn('transition-colors', ROW_BG[l.status],
+                            i > 0 && 'border-t border-zinc-800/40',
+                            l.cancelado_no_mes === 1 && 'opacity-45')}>
                           <td className="px-4 py-2.5 text-zinc-300 font-medium">
-                            {l.item_nome}
+                            <span className={cn(l.cancelado_no_mes === 1 && 'line-through')}>
+                              {l.item_nome}
+                            </span>
+                            {l.cancelado_no_mes === 1 && (
+                              <span className="ml-2 px-1.5 py-0.5 rounded text-[10px] font-semibold tracking-wide
+                                text-zinc-400 bg-zinc-800 border border-zinc-700"
+                                title="Você cancelou este item neste mês. Botão direito para reativar.">
+                                CANCELADA NO MÊS
+                              </span>
+                            )}
                             {(() => {
                               const n = urgencia(l)
                               return n && <SeloVencimento nivel={n} dias={l.dias_para_vencer as number} />
@@ -718,15 +832,19 @@ export function MesAtual({ onPlanejarResgates }: { onPlanejarResgates?: () => vo
                                 onBlur={() => saveValor(l)}
                                 onKeyDown={e => { if (e.key === 'Enter') saveValor(l); if (e.key === 'Escape') setEditId(null) }}
                               />
-                            ) : l.recorrencia === 'esporadica' ? (
-                              <span className="text-zinc-200 font-medium tabular-nums" title="Valor vem do extrato">
-                                {formatBRL(l.valor_real ?? l.valor_esperado)}
-                              </span>
-                            ) : (
+                            ) : valorEditavel(l) ? (
                               <button onClick={() => { setEditId(l.id); setEditVal(String(l.valor_real ?? l.valor_esperado)) }}
-                                className="text-zinc-200 hover:text-emerald-400 transition-colors font-medium tabular-nums">
+                                className="text-zinc-200 hover:text-emerald-400 transition-colors font-medium tabular-nums"
+                                title="Clique para corrigir o valor deste mês">
                                 {formatBRL(l.valor_real ?? l.valor_esperado)}
                               </button>
+                            ) : (
+                              <span className="text-zinc-200 font-medium tabular-nums"
+                                title={l.cancelado_no_mes
+                                  ? 'Cancelada neste mês. Reative pelo botão direito para voltar a editar o valor.'
+                                  : `Valor lido do extrato${l.descricao_transacao ? ` — ${l.descricao_transacao}` : ''}. Para mudar, corrija o casamento na Importação.`}>
+                                {formatBRL(l.valor_real ?? l.valor_esperado)}
+                              </span>
                             )}
                           </td>
                           <td className="px-4 py-2.5">
@@ -765,12 +883,27 @@ export function MesAtual({ onPlanejarResgates }: { onPlanejarResgates?: () => vo
       </div>
 
       {menu && (
-        <div className="fixed z-50 min-w-[11rem] rounded-md border border-zinc-700 bg-zinc-900 shadow-xl py-1"
+        <div className="fixed z-50 min-w-[13rem] rounded-md border border-zinc-700 bg-zinc-900 shadow-xl py-1"
           style={{ left: menu.x, top: menu.y }}
           onContextMenu={e => e.preventDefault()}>
-          <p className="px-3 py-1 text-[10px] uppercase tracking-wide text-zinc-600">
-            {mesRefLabel(mesRef)}
+          <p className="px-3 py-1 text-[10px] uppercase tracking-wide text-zinc-600 truncate">
+            {menu.alvo ? menu.alvo.nome : mesRefLabel(mesRef)}
           </p>
+          {/* ações da linha primeiro: é sobre ela que o clique foi dado */}
+          {menu.alvo && (
+            <>
+              <button onClick={() => { const a = menu.alvo!; setMenu(null); alternarCancelado(a) }}
+                className="block w-full text-left px-3 py-1.5 text-sm text-zinc-300 hover:bg-zinc-800 transition-colors"
+                title={menu.alvo.cancelado
+                  ? 'Volta a contar neste mês, com a previsão calculada normalmente.'
+                  : `Zera a previsão em ${mesRefLabel(mesRef)} e tira a linha das cobranças. Os outros meses não mudam.`}>
+                {menu.alvo.cancelado
+                  ? `Reativar em ${mesRefLabel(mesRef)}`
+                  : `Cancelar em ${mesRefLabel(mesRef)}`}
+              </button>
+              <div className="my-1 h-px bg-zinc-800" />
+            </>
+          )}
           {(['despesa', 'receita'] as const).map(n => (
             <button key={n} onClick={() => { setAvulso(n); setMenu(null) }}
               className="block w-full text-left px-3 py-1.5 text-sm text-zinc-300 hover:bg-zinc-800 transition-colors">
@@ -1061,11 +1194,13 @@ function BlocoConsolidado({ dados, onCorrigir }: {
 }
 
 
-function BlocoReceitas({ titulo, itens, esmaecido, onLimparProjecao, onCorrigir }: {
+function BlocoReceitas({ titulo, itens, esmaecido, onLimparProjecao, onCorrigir, onMenu }: {
   titulo: string; itens: Receita[]; esmaecido?: boolean
   onLimparProjecao: (itemId: number) => void
   /** corrige a previsão de uma receita em aberto — mesmo caminho da despesa */
   onCorrigir?: (itemId: number, valor: number) => void
+  /** botão direito na linha: cancelar/reativar o mês, igual à despesa */
+  onMenu?: (e: React.MouseEvent, r: Receita) => void
 }) {
   const [editId, setEditId] = useState<number | null>(null)
   const [editVal, setEditVal] = useState('')
@@ -1099,10 +1234,20 @@ function BlocoReceitas({ titulo, itens, esmaecido, onLimparProjecao, onCorrigir 
         <table className="w-full text-sm">
           <tbody>
             {itens.map((r, i) => (
-              <tr key={r.id} className={cn('transition-colors hover:bg-zinc-800/40',
-                i > 0 && 'border-t border-zinc-800/40', esmaecido && 'opacity-70')}>
+              <tr key={r.id}
+                onContextMenu={e => onMenu?.(e, r)}
+                className={cn('transition-colors hover:bg-zinc-800/40',
+                  i > 0 && 'border-t border-zinc-800/40', esmaecido && 'opacity-70',
+                  r.cancelado_no_mes === 1 && 'opacity-45')}>
                 <td className="px-4 py-2.5 text-zinc-300 font-medium">
-                  {r.item_nome}
+                  <span className={cn(r.cancelado_no_mes === 1 && 'line-through')}>{r.item_nome}</span>
+                  {r.cancelado_no_mes === 1 && (
+                    <span className="ml-2 px-1.5 py-0.5 rounded text-[10px] font-semibold tracking-wide
+                      text-zinc-400 bg-zinc-800 border border-zinc-700"
+                      title="Você cancelou esta receita neste mês. Botão direito para reativar.">
+                      CANCELADA NO MÊS
+                    </span>
+                  )}
                   {(() => {
                     const n = urgencia(r)
                     return n && <SeloVencimento nivel={n} dias={r.dias_para_vencer as number} />
@@ -1130,18 +1275,22 @@ function BlocoReceitas({ titulo, itens, esmaecido, onLimparProjecao, onCorrigir 
                       }}
                       className="bg-zinc-800 border border-zinc-600 rounded px-2 py-0.5 text-sm
                         text-zinc-200 w-28 text-right outline-none focus:border-emerald-500" />
-                  ) : onCorrigir && r.status === 'nao_encontrado' && r.recorrencia !== 'esporadica' ? (
+                  ) : onCorrigir && valorEditavel(r) ? (
                     <button
                       onClick={() => {
                         setEditId(r.item_id)
                         setEditVal(String(r.valor_real ?? r.valor_esperado))
                       }}
                       className="hover:text-emerald-300 transition-colors tabular-nums"
-                      title="Previsão — clique para corrigir">
+                      title="Clique para corrigir o valor deste mês">
                       {formatBRL(r.valor_real ?? r.valor_esperado)}
                     </button>
                   ) : (
-                    formatBRL(r.valor_real ?? r.valor_esperado)
+                    <span title={r.cancelado_no_mes
+                      ? 'Cancelada neste mês. Reative pelo botão direito para voltar a editar o valor.'
+                      : `Valor lido do extrato${r.descricao_transacao ? ` — ${r.descricao_transacao}` : ''}. Para mudar, corrija o casamento na Importação.`}>
+                      {formatBRL(r.valor_real ?? r.valor_esperado)}
+                    </span>
                   )}
                 </td>
                 <td className="px-4 py-2.5 w-24">
