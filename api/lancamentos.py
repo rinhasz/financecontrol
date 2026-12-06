@@ -1,6 +1,8 @@
 import json
+import sqlite3
+
 from flask import Blueprint, jsonify, request
-from .db import get_db, get_config_value, periodo_competencia, data_no_periodo
+from .db import db, get_db, get_config_value, periodo_competencia, data_no_periodo
 
 bp = Blueprint('lancamentos', __name__)
 
@@ -85,7 +87,11 @@ def list_lancamentos():
           -- esporádica não cobra previsão: o lançamento vazio dela some da
           -- tela. Só some da tela — apagar destruiria a série histórica que
           -- alimenta _valor_previsto, e boa parte dela é seed sem transação.
-          AND (d.recorrencia = 'fixa' OR l.status != 'nao_encontrado')
+          -- `fixado_no_mes` é a exceção: item não recorrente criado de
+          -- propósito para este mês, com valor digitado. Aí não ter acontecido
+          -- ainda é justamente o que se quer ver.
+          AND (d.recorrencia = 'fixa' OR l.status != 'nao_encontrado'
+               OR l.fixado_no_mes = 1)
         ORDER BY c.nome, d.nome
     """, (mes_ref,)).fetchall()
 
@@ -153,7 +159,8 @@ def _receitas_do_mes(conn, mes_ref: str) -> list:
         LEFT JOIN categoria c ON c.id = r.categoria_id
         WHERE lr.mes_ref = ?
           AND (r.ativo = 1 OR lr.status != 'nao_encontrado')
-          AND (r.recorrencia = 'fixa' OR lr.status != 'nao_encontrado')
+          AND (r.recorrencia = 'fixa' OR lr.status != 'nao_encontrado'
+               OR lr.fixado_no_mes = 1)
         ORDER BY r.nome
     """, (mes_ref,)).fetchall()
 
@@ -378,6 +385,129 @@ def update_lancamento(lid):
     conn.commit()
     conn.close()
     return jsonify({'ok': True})
+
+
+@bp.route('/mes/item-avulso', methods=['POST'])
+def criar_item_avulso():
+    """Cria um item **não recorrente** já com o valor fixado para um mês só.
+
+    É o que o menu de contexto do Mês Atual chama (botão direito → Nova Despesa
+    / Nova Receita). Resolve o caso que nenhum caminho existente cobria: um
+    gasto (ou entrada) que se sabe que vem **neste** mês e não vai se repetir —
+    o conserto do carro, uma consulta, um reembolso combinado.
+
+    Pelo Catálogo daria para cadastrar o item, mas o valor digitado lá é
+    `valor_padrao`/`valor_projecao`, que vale para **todo** mês. Pela linha do
+    mês daria para corrigir a previsão, mas só de um item que já existe. Aqui as
+    duas coisas acontecem juntas e de uma vez: o item entra no catálogo como
+    esporádico, e o valor vale só neste `mes_ref`.
+
+    O que faz o valor valer só aqui é `lancamento.fixado_no_mes`: o lançamento é
+    por (mês, item) por definição — `UNIQUE(mes_ref, item_id)` — e a flag diz à
+    tela que esta previsão foi digitada, não calculada, e por isso deve aparecer
+    mesmo sem transação ainda.
+
+    Tudo numa transação só (`with db()`): criar o item e não fixar o valor
+    deixaria um item órfão no catálogo e o mês sem a linha — o usuário veria o
+    pedido ter "funcionado pela metade", sem saber o que refazer.
+    """
+    import re as _re
+    from .motor_batimento import cfg
+    from .catalogo import gravar_despesa
+    from .receitas import gravar_receita, TIPOS
+
+    data = request.json or {}
+    natureza = data.get('natureza', 'despesa')
+    if natureza not in ('despesa', 'receita'):
+        return jsonify({'ok': False, 'msg': 'natureza deve ser "despesa" ou "receita"'}), 400
+
+    mes_ref = (data.get('mes_ref') or '').strip()
+    if not _re.fullmatch(r'\d{4}-(0[1-9]|1[0-2])', mes_ref):
+        return jsonify({'ok': False, 'msg': 'mes_ref inválido — use AAAA-MM'}), 400
+
+    nome = (data.get('nome') or '').strip()
+    if not nome:
+        return jsonify({'ok': False, 'msg': 'Nome é obrigatório'}), 400
+
+    try:
+        valor = float(data.get('valor') or 0)
+    except (TypeError, ValueError):
+        return jsonify({'ok': False, 'msg': 'Valor inválido'}), 400
+    if valor < 0:
+        return jsonify({'ok': False, 'msg': 'O valor não pode ser negativo'}), 400
+
+    if natureza == 'receita' and data.get('tipo', 'outra') not in TIPOS:
+        return jsonify({'ok': False, 'msg': f'Tipo inválido: {data.get("tipo")}'}), 400
+
+    c = cfg(natureza)
+    rotulo = 'despesa' if natureza == 'despesa' else 'receita'
+
+    with db() as conn:
+        existente = conn.execute(
+            f"SELECT id, recorrencia, ativo FROM {c['catalogo']} WHERE nome = ?", (nome,)
+        ).fetchone()
+
+        if existente:
+            # Item recorrente já tem um valor para cada mês, vindo da projeção.
+            # Fixar outro por aqui daria dois números para a mesma linha, e o
+            # usuário não teria como saber qual está valendo. O caminho certo
+            # para esse caso já existe: corrigir a previsão na própria linha.
+            if existente['recorrencia'] == 'fixa':
+                return jsonify({'ok': False, 'msg': (
+                    f'"{nome}" já está no catálogo como item recorrente (todo mês). '
+                    'Para mudar só este mês, clique no valor na linha dele.')}), 409
+            item_id = existente['id']
+            reaproveitado = True
+            # Reativar é o que o usuário quer dizer ao cadastrar de novo; o
+            # resto do cadastro fica intocado de propósito, para não
+            # sobrescrever em silêncio o que já estava configurado.
+            if not existente['ativo']:
+                conn.execute(f'UPDATE {c["catalogo"]} SET ativo = 1 WHERE id = ?', (item_id,))
+        else:
+            campos = {
+                **data, 'nome': nome,
+                # o ponto do pedido: nasce carimbado como não recorrente
+                'recorrencia': 'esporadica',
+                # Um evento único com valor fixado é um só no mês. O padrão do
+                # Catálogo é o contrário (lá o item nasce aceitando vários),
+                # mas ali não há valor fixado para o mês; aqui há, e "mais de
+                # um" faria a calculadora cobrar a diferença entre o que foi
+                # pago e o valor fixado como se ainda faltasse acontecer.
+                'varios_por_mes': bool(data.get('varios_por_mes', False)),
+                # `valor_padrao` fica de fora de propósito: ele valeria para
+                # todo mês, que é exatamente o que este caminho não quer.
+                'valor_padrao': None,
+            }
+            campos.pop('id', None)   # este caminho nunca edita item existente
+            try:
+                item_id = (gravar_receita if natureza == 'receita' else gravar_despesa)(conn, campos)
+            except sqlite3.IntegrityError:
+                return jsonify({'ok': False, 'msg': f'Já existe uma {rotulo} chamada "{nome}"'}), 409
+            reaproveitado = False
+
+        # Mês já resolvido para este item: não se sobrescreve o que aconteceu.
+        ja = conn.execute(
+            f"SELECT status FROM {c['lancamento']} WHERE mes_ref = ? AND {c['fk']} = ?",
+            (mes_ref, item_id)
+        ).fetchone()
+        if ja and ja['status'] != 'nao_encontrado':
+            return jsonify({'ok': False, 'msg': (
+                f'"{nome}" já tem movimento registrado em {mes_ref}. '
+                'Edite a linha no Mês Atual.')}), 409
+
+        conn.execute(
+            f"INSERT OR IGNORE INTO {c['lancamento']} (mes_ref, {c['fk']}, valor_esperado, status) "
+            "VALUES (?,?,?,'nao_encontrado')", (mes_ref, item_id, valor))
+        conn.execute(
+            f"UPDATE {c['lancamento']} SET valor_esperado = ?, fixado_no_mes = 1 "
+            f"WHERE mes_ref = ? AND {c['fk']} = ?", (valor, mes_ref, item_id))
+        # Correção manual anterior deste item neste mês tem precedência sobre o
+        # valor fixado (api/projecao.py) e esconderia o número recém-digitado.
+        conn.execute(
+            'DELETE FROM projecao_manual WHERE natureza = ? AND item_id = ? AND mes_ref = ?',
+            (natureza, item_id, mes_ref))
+
+    return jsonify({'ok': True, 'item_id': item_id, 'reaproveitado': reaproveitado})
 
 
 @bp.route('/resumo')

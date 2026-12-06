@@ -194,6 +194,25 @@ def projecoes_do_mes(conn, natureza: str, mes_ref: str) -> dict:
             out[i['id']] = round(projetar(series.get(i['id'], {}), mes_ref,
                                           i['tipo_projecao'] or MEDIA_MOVEL_6,
                                           corrente, i['valor_projecao']), 2)
+
+    # Item **não recorrente com valor fixado para este mês** (criado pelo menu
+    # do Mês Atual). Não é projeção calculada: é um número que o usuário
+    # digitou, válido só aqui. Entra por este ponto único de propósito — se
+    # entrasse só na lista, a linha apareceria na tela sem somar no total do
+    # mês nem na calculadora de resgate, que é a forma mais cara de errar
+    # (princípio 5: filtro de exibição não pode falsear total).
+    #
+    # A correção manual continua tendo precedência, igual aos fixos: é assim
+    # que editar o valor na própria linha funciona, pelo caminho que já existe.
+    for r in conn.execute(
+        f"SELECT l.{c['fk']} AS item_id, l.valor_esperado FROM {c['lancamento']} l "
+        f"JOIN {c['catalogo']} d ON d.id = l.{c['fk']} "
+        "WHERE l.mes_ref = ? AND l.fixado_no_mes = 1 "
+        "  AND d.ativo = 1 AND d.recorrencia != 'fixa'", (mes_ref,)
+    ).fetchall():
+        item = r['item_id']
+        valor = manuais[item] if item in manuais else (r['valor_esperado'] or 0.0)
+        out[item] = round(valor, 2)
     return out
 
 

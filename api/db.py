@@ -443,6 +443,24 @@ def init_db():
     if 'tipo_codigo' not in colunas:
         conn.execute('ALTER TABLE lancamento ADD COLUMN tipo_codigo TEXT')
 
+    # migração: lançamento criado à mão para UM mês só (doc 14).
+    #
+    # Lançamento de esporádica normalmente fica escondido da tela: é resíduo da
+    # época em que todo item abria previsão, e mostrar aquilo encheria o mês de
+    # cobrança que ninguém pediu. Mas um item não recorrente criado de propósito
+    # pelo Mês Atual **precisa** aparecer, mesmo sem transação ainda.
+    #
+    # Daí a coluna, e não uma heurística: no banco real há 39 lançamentos
+    # escondidos com valor > 0, em 19 itens, até 2027-01. Distinguir por
+    # "valor_esperado > 0" ressuscitaria os 39 de uma vez e mudaria o total de
+    # vários meses fechados. O padrão 0 deixa tudo que já existe exatamente como
+    # está; só nasce 1 quem for criado pelo caminho novo.
+    if 'fixado_no_mes' not in colunas:
+        conn.execute('ALTER TABLE lancamento ADD COLUMN fixado_no_mes INTEGER NOT NULL DEFAULT 0')
+    cols_lr = [r[1] for r in conn.execute('PRAGMA table_info(lancamento_receita)').fetchall()]
+    if cols_lr and 'fixado_no_mes' not in cols_lr:
+        conn.execute('ALTER TABLE lancamento_receita ADD COLUMN fixado_no_mes INTEGER NOT NULL DEFAULT 0')
+
     # migração: recorrência (doc 14). O padrão 'fixa' preserva exatamente o
     # comportamento de todas as despesas já cadastradas — só o que o usuário
     # marcar como esporádica muda de vida.

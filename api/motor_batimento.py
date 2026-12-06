@@ -86,6 +86,12 @@ def carregar_lancamentos(conn, natureza: str, mes_ref: str) -> list:
     outra ainda em uso. `recorrencia='fixa'` porque esporádica nem lançamento
     tem; o filtro fica explícito para o caso de sobrar lançamento anterior à
     migração.
+
+    A exceção é `fixado_no_mes`: o item não recorrente criado pelo Mês Atual
+    **tem** previsão para este mês, porque o usuário digitou o valor. Tendo
+    previsão, ele pode ser casado automaticamente como qualquer outro — deixá-lo
+    de fora obrigaria a associar à mão justamente o gasto que já se sabia que
+    viria.
     """
     c = cfg(natureza)
     rows = conn.execute(f"""
@@ -93,7 +99,7 @@ def carregar_lancamentos(conn, natureza: str, mes_ref: str) -> list:
                d.nome as item_nome, d.tipo_valor, d.regras_match, d.{c['dia']} as dia
         FROM {c['lancamento']} l JOIN {c['catalogo']} d ON d.id = l.{c['fk']}
         WHERE l.mes_ref=? AND l.status='nao_encontrado'
-          AND d.ativo=1 AND d.recorrencia='fixa'
+          AND d.ativo=1 AND (d.recorrencia='fixa' OR l.fixado_no_mes=1)
     """, (mes_ref,)).fetchall()
     return [dict(r) for r in rows]
 

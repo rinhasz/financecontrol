@@ -47,6 +47,19 @@ def _gravar_despesa(data, nome):
 
 
 def _gravar(conn, data):
+    return jsonify({'ok': True, 'id': gravar_despesa(conn, data)})
+
+
+def gravar_despesa(conn, data) -> int:
+    """Insere ou atualiza a despesa e devolve o id.
+
+    Separada de `_gravar` para ter um ponto único de escrita do catálogo: o
+    item avulso do Mês Atual (doc 14) também cria despesa, e duplicar esta
+    lista de colunas garantiria que um dia as duas divergissem.
+
+    Propaga `sqlite3.IntegrityError` quando o nome já existe — quem chama
+    decide o que dizer.
+    """
     if data.get('id'):
         conn.execute("""
             UPDATE despesa SET nome=?, categoria_id=?, dia_vencimento=?, tipo_valor=?,
@@ -79,7 +92,7 @@ def _gravar(conn, data):
     # lançamentos antigos são a série histórica que alimenta a previsão de
     # valor (`_valor_previsto`), e vários deles são seed sem transação. Quem
     # esconde a previsão vazia é o filtro da consulta em /api/lancamentos.
-    return jsonify({'ok': True, 'id': despesa_id})
+    return despesa_id
 
 
 @bp.route('/catalogo/<int:did>/toggle', methods=['POST'])

@@ -64,6 +64,31 @@ def upsert_catalogo():
     # padrão continua o antigo: `campos` serve aos dois caminhos, e omitir o
     # campo num UPDATE não pode reclassificar em silêncio um item recorrente
     # que já está cadastrado.
+    try:
+        with db() as conn:
+            receita_id = gravar_receita(conn, {**data, 'nome': nome, 'tipo': tipo})
+    except sqlite3.IntegrityError:
+        # nome é UNIQUE: erro esperado, não falha de sistema
+        return jsonify({'ok': False, 'msg': f'Já existe uma receita chamada "{nome}"'}), 409
+
+    return jsonify({'ok': True, 'id': receita_id})
+
+
+def gravar_receita(conn, data) -> int:
+    """Insere ou atualiza a receita e devolve o id.
+
+    Separada da rota para ter um ponto único de escrita: o item avulso do Mês
+    Atual (doc 14) também cria receita, e duplicar esta lista de colunas
+    garantiria que um dia as duas divergissem. Propaga `IntegrityError` de nome
+    repetido — quem chama decide o que dizer.
+    """
+    nome = (data.get('nome') or '').strip()
+    tipo = data.get('tipo', 'outra')
+
+    # Item novo nasce esporádico e aceitando mais de um no mês. Numa edição o
+    # padrão continua o antigo: `campos` serve aos dois caminhos, e omitir o
+    # campo num UPDATE não pode reclassificar em silêncio um item recorrente
+    # que já está cadastrado.
     novo = not data.get('id')
     recorrencia = data.get('recorrencia', 'esporadica' if novo else 'fixa')
     varios = 1 if data.get('varios_por_mes', novo) else 0
@@ -76,26 +101,19 @@ def upsert_catalogo():
               data.get('tipo_projecao', 'media_movel_6'),
               float(data.get('valor_projecao') or 0))
 
-    try:
-        with db() as conn:
-            if data.get('id'):
-                conn.execute("""
-                    UPDATE receita SET nome=?, categoria_id=?, dia_recebimento=?, tipo=?, tipo_valor=?,
-                    padrao_variabilidade=?, valor_padrao=?, regras_match=?, recorrencia=?, varios_por_mes=?, tipo_projecao=?, valor_projecao=?, ativo=? WHERE id=?
-                """, (*campos, data.get('ativo', 1), data['id']))
-                receita_id = data['id']
-            else:
-                cur = conn.execute("""
-                    INSERT INTO receita (nome, categoria_id, dia_recebimento, tipo, tipo_valor,
-                                         padrao_variabilidade, valor_padrao, regras_match, recorrencia, varios_por_mes, tipo_projecao, valor_projecao)
-                    VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
-                """, campos)
-                receita_id = cur.lastrowid
-    except sqlite3.IntegrityError:
-        # nome é UNIQUE: erro esperado, não falha de sistema
-        return jsonify({'ok': False, 'msg': f'Já existe uma receita chamada "{nome}"'}), 409
+    if data.get('id'):
+        conn.execute("""
+            UPDATE receita SET nome=?, categoria_id=?, dia_recebimento=?, tipo=?, tipo_valor=?,
+            padrao_variabilidade=?, valor_padrao=?, regras_match=?, recorrencia=?, varios_por_mes=?, tipo_projecao=?, valor_projecao=?, ativo=? WHERE id=?
+        """, (*campos, data.get('ativo', 1), data['id']))
+        return data['id']
 
-    return jsonify({'ok': True, 'id': receita_id})
+    cur = conn.execute("""
+        INSERT INTO receita (nome, categoria_id, dia_recebimento, tipo, tipo_valor,
+                             padrao_variabilidade, valor_padrao, regras_match, recorrencia, varios_por_mes, tipo_projecao, valor_projecao)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
+    """, campos)
+    return cur.lastrowid
 
 
 @bp.route('/receitas/catalogo/<int:rid>/toggle', methods=['POST'])
