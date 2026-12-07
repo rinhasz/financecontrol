@@ -287,22 +287,80 @@ Parte do **saldo lido do extrato**, não do início do mês: metade da competên
 já aconteceu e está dentro daquele número. Contar de novo o que já foi pago
 debitaria a mesma conta duas vezes.
 
-Daí para frente, um evento por dia:
+Daí para frente, um evento por dia, vindo de **duas fontes e só duas** — as
+mesmas do resumo do mês:
 
-| origem | vai para o dia |
-|---|---|
-| despesa agendada | a data do lançamento no extrato |
-| despesa em aberto | o `dia_vencimento` do catálogo, dentro da janela |
-| receita prevista | a data do lançamento |
-| receita em aberto | o `dia_recebimento` do catálogo |
-| investimento que vence | a `data_vencimento` do papel |
+| fonte | o que entra | vai para o dia |
+|---|---|---|
+| `realizado_do_mes` | transação com `situacao = 'agendada'` | a data da transação |
+| `projecoes_do_mes` | `max(0, projetado − pago − agendado)` | o `dia_vencimento`/`dia_recebimento` do catálogo, dentro da janela |
+| posição de investimento | papel que vence na janela | a `data_vencimento` do papel |
 
-Vencimento anterior ao saldo e ainda não pago cai no **próprio dia do corte**: é
+O que já está **pago** nunca é evento: já saiu e já está dentro do saldo lido.
+Vencimento anterior ao corte e ainda não pago cai no **próprio dia do corte**: é
 dinheiro que sai a qualquer momento.
 
-**Resgate não conta como entrada.** Receita do tipo `resgate_mensal` ou
-`resgate_esporadico` fica fora da linha do tempo — contá-la seria contar com o
-dinheiro que ainda estamos decidindo tirar.
+Item que já teve movimento no mês **não projeta resíduo**, salvo
+`varios_por_mes` — regra idêntica à do `totalizar` do resumo, e pela mesma
+razão: uma conta que acontece uma vez e já foi paga não acontece de novo.
+
+**Resgate e estorno não contam como entrada.** Chegam na conta, mas não são
+renda nova (`conta_como_renda`, doc 14). Contar o resgate seria contar com o
+dinheiro que ainda estamos decidindo tirar; e deixar um estorno de fora só pode
+fazer o plano resgatar **mais**, nunca menos — o erro no sentido seguro.
+
+### A invariante: o plano e o resumo não podem discordar
+
+> **Era aqui o bug.** Até 06/12/2026 a linha do tempo era montada varrendo a
+> tabela `lancamento`. Isso deixava três buracos, todos de dinheiro que sai de
+> verdade — e o pior deles apareceu com um boleto de **R$ 61.261,11** de
+> *Previdência anual* agendado para 07/12/2026: a tela pedia R$ 10.151,53
+> enquanto a calculadora do Mês Atual pedia R$ 92.587,88, e nada na tela dizia
+> qual das duas estava certa.
+>
+> 1. **Item esporádico não tem lançamento** (doc 14). O boleto existia só como
+>    transação agendada, classificada numa despesa esporádica. Aparecia na lista
+>    do mês e no total; o plano não via.
+> 2. **Item avulso** (`fixado_no_mes`) é esporádico com valor fixado no mês, e o
+>    filtro `recorrencia = 'fixa' OR status != 'nao_encontrado'` derrubava
+>    exatamente a linha em aberto que é o caso de uso dele.
+> 3. **O pago não era abatido do projetado**: lançamento em aberto virava saída
+>    pelo valor projetado inteiro mesmo com parte do mês já paga por transação
+>    avulsa; e item `varios_por_mes` já pago não gerava resíduo nenhum, embora o
+>    resumo conte com outra ocorrência.
+>
+> Havia ainda um quarto efeito, mais silencioso: **mês nunca aberto dava plano
+> vazio.** Sem lançamento na tabela não havia evento, então maio/2027 dizia
+> "resgatar R$ 8.801,53" quando a resposta é R$ 80.021,72 — o número só ficava
+> certo depois de o usuário passar pelo Mês Atual daquele mês.
+
+Montar a linha do tempo pelas mesmas duas fontes do resumo transforma a
+coerência entre as telas em **invariante verificável**:
+
+```
+Σ saídas da linha do tempo  ==  aVencer  do resumo
+Σ entradas (fora vencimento de papel)  ==  aReceber do resumo
+```
+
+Verificado nos dados reais em 6 meses (out/2026 a mar/2027), diferença de
+R$ 0,00 em todos. É a propriedade que importa: as duas telas respondem à mesma
+pergunta, e divergir era pior que errar, porque não havia como saber qual olhar.
+
+**Efeito da correção**, mesmos dados, mês a mês:
+
+| mês | a resgatar antes | depois | o que faltava |
+|---|---:|---:|---|
+| out/2026 | 9.961,53 | 11.249,71 | resíduo de item `varios_por_mes` |
+| nov/2026 | 18.461,14 | 19.037,64 | idem |
+| dez/2026 | 10.151,53 | **30.273,17** | o boleto de 61.261,11 + o avulso de 5.000 |
+| jan–mar/2027 | — | — | sem mudança (meses sem movimento ainda) |
+
+Nenhum evento foi **perdido** em nenhum mês, e resumo, lista do mês e
+consolidado ficaram idênticos ao centavo: a mudança é só no plano.
+
+Em dez/2026 o plano passa a mostrar o que o usuário de fato armou — a LCI de
+R$ 62.272,21 vencendo em 07/12 cobre quase exatamente o boleto de R$ 61.261,11
+do mesmo dia.
 
 ## O algoritmo, em duas partes
 

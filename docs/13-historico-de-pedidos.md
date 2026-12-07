@@ -473,6 +473,35 @@ Detalhes e medições em [12-armadilhas-e-ambiente.md](12-armadilhas-e-ambiente.
 
 ---
 
+## Plano de resgates
+
+**"Amanhã tenho um boleto agendado de mais de 60 mil que ela não está
+conseguindo planejar"** (06/12/2026)
+
+Era verdade, e o diagnóstico estava no próprio banco: R$ 61.261,11 de
+*Previdência anual* agendados para 07/12, classificados numa despesa
+**esporádica** — que, por definição, não tem lançamento (doc 14). A linha do
+tempo era montada varrendo a tabela `lancamento`, então o boleto aparecia na
+lista do mês e no total, e o plano não o via. A tela pedia R$ 10.151,53 e a
+calculadora do Mês Atual pedia R$ 92.587,88.
+
+O mesmo buraco engolia o **item avulso** (`fixado_no_mes`, entregue dias antes:
+o filtro de lançamento derrubava justo a linha em aberto que é o caso de uso
+dele), não abatia o **pago** do projetado, e deixava o plano de um **mês nunca
+aberto** completamente vazio — maio/2027 dizia "resgatar R$ 8.801,53" quando a
+resposta é R$ 80.021,72.
+
+A correção não foi tapar os três casos: foi montar a linha do tempo pelas
+**mesmas duas fontes do resumo** (`projecoes_do_mes` e `realizado_do_mes`), o
+que transforma a coerência entre as telas em invariante verificável — soma das
+saídas igual ao `aVencer`, soma das entradas igual ao `aReceber`, R$ 0,00 de
+diferença em 6 meses de dados reais.
+
+Detalhes, medições e o antes/depois mês a mês em
+[15-projecao-e-resgate.md](15-projecao-e-resgate.md).
+
+---
+
 ## Princípios que se repetiram
 
 1. **Preview antes de gravar** em tudo que é destrutivo ou volumoso —
@@ -485,3 +514,8 @@ Detalhes e medições em [12-armadilhas-e-ambiente.md](12-armadilhas-e-ambiente.
    vezes nunca pode destruir revisão manual.
 5. **Escondê-lo não pode falsear total**: filtro de exibição que remove
    pagamento real do somatório é bug, não feature.
+6. **Duas telas que respondem à mesma pergunta saem da mesma fonte.** Quando o
+   plano de resgates montava sua própria linha do tempo, discordou da
+   calculadora em R$ 82 mil — e divergir é pior que errar, porque o usuário não
+   tem como saber qual olhar. Fonte única, e a igualdade entre as duas vira
+   invariante de teste.

@@ -29,10 +29,6 @@ from .db import (get_db, get_config_value, periodo_competencia, competencia_da_d
 
 bp = Blueprint('resgates', __name__)
 
-# receitas que SÃO o resgate que estamos planejando — contá-las como entrada
-# seria contar com o dinheiro que ainda vamos decidir tirar
-TIPOS_RESGATE = ('resgate_mensal', 'resgate_esporadico')
-
 
 def _num(conn, chave, padrao):
     try:
@@ -49,8 +45,35 @@ def _eventos(conn, mes_ref: str, ini: str, fim: str, corte: date):
 
     O que está atrasado — vencimento antes do corte e ainda não pago — entra no
     próprio dia do corte: é dinheiro que sai a qualquer momento.
+
+    ## Por item, não por lançamento
+
+    A lista é montada **item a item**, pelas mesmas duas fontes do resumo do mês
+    (`projecoes_do_mes` e `realizado_do_mes`), e não varrendo a tabela
+    `lancamento`. A diferença não é de estilo: varrer lançamento deixava três
+    buracos, todos de dinheiro que sai de verdade.
+
+    **Item esporádico não tem lançamento** (doc 14). Um boleto já agendado no
+    extrato e classificado numa despesa esporádica existe só como transação —
+    aparecia no Mês Atual e no total do mês, e o plano não via. Era o caso real:
+    R$ 61.261,11 de *Previdência anual* agendados para 07/12/2026, com o plano
+    pedindo R$ 10.151,53 enquanto a calculadora pedia R$ 92.587,88.
+
+    **Item avulso** (`fixado_no_mes`, doc 14) é esporádico com valor fixado no
+    mês. O filtro antigo `recorrencia = 'fixa' OR status != 'nao_encontrado'`
+    derrubava justamente a linha em aberto que é o caso de uso dele.
+
+    **O pago não era abatido do projetado.** Cada lançamento em aberto virava
+    saída pelo valor projetado inteiro, mesmo com parte do mês já paga por
+    transação avulsa — e, no outro extremo, item "mais de um por mês" já pago
+    não gerava resíduo nenhum, embora o resumo conte com mais uma ocorrência.
+
+    Daí sai a invariante que amarra as duas telas: **a soma das saídas deste
+    plano é igual ao `a vencer` do resumo, e a das entradas ao `a receber`**.
     """
     from . import projecao as pj
+    from .motor_batimento import cfg
+    from .receitas import conta_como_renda
 
     eventos = []
 
@@ -59,41 +82,57 @@ def _eventos(conn, mes_ref: str, ini: str, fim: str, corte: date):
         eventos.append({'data': d.isoformat(), 'valor': round(valor, 2),
                         'rotulo': rotulo, 'especie': especie})
 
-    proj_d = pj.projecoes_do_mes(conn, 'despesa', mes_ref)
-    for l in conn.execute("""
-            SELECT l.status, l.valor_real, l.valor_esperado, l.data_pagamento,
-                   l.despesa_id AS item_id, d.nome, d.dia_vencimento
-            FROM lancamento l JOIN despesa d ON d.id = l.despesa_id
-            WHERE l.mes_ref = ? AND (d.ativo = 1 OR l.status != 'nao_encontrado')
-              AND (d.recorrencia = 'fixa' OR l.status != 'nao_encontrado')""", (mes_ref,)):
-        if l['status'] == 'pago':
-            continue                       # já saiu: está dentro do saldo
-        if l['status'] == 'agendado':
-            valor = l['valor_real'] or l['valor_esperado'] or 0
-            por(l['data_pagamento'], -abs(valor), l['nome'], 'agendado')
-        else:
-            valor = proj_d.get(l['item_id'], 0) or 0
-            if valor > 0:
-                d = data_no_periodo(l['dia_vencimento'], ini, fim)
-                por(d.isoformat() if d else fim, -abs(valor), l['nome'], 'previsto')
+    for natureza in ('despesa', 'receita'):
+        c = cfg(natureza)
+        sinal = -1 if natureza == 'despesa' else 1
+        # sem dia cadastrado: despesa cai no fim da janela (o mais tarde que
+        # ainda é este mês), receita no começo — nenhum dos dois inventa folga
+        padrao = fim if natureza == 'despesa' else ini
 
-    proj_r = pj.projecoes_do_mes(conn, 'receita', mes_ref)
-    for l in conn.execute("""
-            SELECT l.status, l.valor_real, l.valor_esperado, l.data_recebimento,
-                   l.receita_id AS item_id, r.nome, r.tipo, r.dia_recebimento
-            FROM lancamento_receita l JOIN receita r ON r.id = l.receita_id
-            WHERE l.mes_ref = ? AND (r.ativo = 1 OR l.status != 'nao_encontrado')
-              AND (r.recorrencia = 'fixa' OR l.status != 'nao_encontrado')""", (mes_ref,)):
-        if l['status'] == 'recebido' or l['tipo'] in TIPOS_RESGATE:
-            continue
-        if l['status'] == 'previsto':
-            valor = l['valor_real'] or l['valor_esperado'] or 0
-            por(l['data_recebimento'], abs(valor), l['nome'], 'agendado')
-        else:
-            valor = proj_r.get(l['item_id'], 0) or 0
-            if valor > 0:
-                d = data_no_periodo(l['dia_recebimento'], ini, fim)
-                por(d.isoformat() if d else ini, abs(valor), l['nome'], 'previsto')
+        # Resgate e estorno chegam na conta mas não são renda nova (doc 14).
+        # Ficam fora pela mesma razão aqui e no resumo: contar com o resgate que
+        # estamos justamente decidindo fazer usaria a resposta como dado. Mesmo
+        # critério, `conta_como_renda`, para as duas telas não divergirem.
+        fora = set() if natureza == 'despesa' else {
+            r['id'] for r in conn.execute('SELECT id, tipo FROM receita')
+            if not conta_como_renda(r['tipo'])}
+
+        proj = pj.projecoes_do_mes(conn, natureza, mes_ref)
+        real = pj.realizado_do_mes(conn, natureza, mes_ref)
+        varios = {r['id'] for r in conn.execute(
+            f"SELECT id FROM {c['catalogo']} WHERE varios_por_mes = 1")}
+        info = {r['id']: r for r in conn.execute(
+            f"SELECT id, nome, {c['dia']} AS dia FROM {c['catalogo']}")}
+
+        # 1. O que já está marcado no extrato: valor e data vêm do banco, que
+        #    sabe mais que qualquer projeção. A fonte é a transação agendada —
+        #    é ela que existe tanto para item fixo quanto para esporádico.
+        for t in conn.execute(
+                f"SELECT t.data, t.valor, t.{c['fk']} AS item_id, d.nome "
+                f"FROM transacao t JOIN {c['catalogo']} d ON d.id = t.{c['fk']} "
+                "WHERE t.tipo = ? AND t.situacao = 'agendada' "
+                "  AND t.data BETWEEN ? AND ?", (c['tipo_tx'], ini, fim)):
+            if t['item_id'] in fora:
+                continue
+            por(t['data'], sinal * abs(t['valor']), t['nome'], 'agendado')
+
+        # 2. O que ainda falta acontecer para chegar ao projetado. Mesma regra
+        #    do resumo (`totalizar`, em api/lancamentos.py), incluindo a de que
+        #    item já movimentado no mês não projeta resíduo — salvo "mais de um
+        #    por mês", que pode acontecer outra vez.
+        for item_id, projetado in proj.items():
+            if item_id in fora:
+                continue
+            r = real.get(item_id, {'pago': 0.0, 'agendado': 0.0})
+            if (r['pago'] != 0 or r['agendado'] != 0) and item_id not in varios:
+                continue
+            falta = round(projetado - r['pago'] - r['agendado'], 2)
+            if falta <= 0.005:
+                continue
+            item = info.get(item_id)
+            d = data_no_periodo(item['dia'] if item else None, ini, fim)
+            por(d.isoformat() if d else padrao, sinal * falta,
+                item['nome'] if item else f'item {item_id}', 'previsto')
 
     return eventos
 
